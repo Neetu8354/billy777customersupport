@@ -266,6 +266,100 @@ export function MediaComposer({ kind, file, onSend, onCancel, sending }) {
   );
 }
 
+/* ---------- drag & drop (WhatsApp-style) ---------- */
+export const MEDIA_LIMITS = { image: 5 * 1024 * 1024, video: 50 * 1024 * 1024 };
+
+/* Classify dropped/pasted files into [{kind:'image'|'video', file}].
+   Returns { items, error } — error is a ready-to-show message or null. */
+export function splitMedia(files) {
+  const items = [];
+  let sawOther = false;
+  for (const f of files || []) {
+    const kind = f.type?.startsWith("image/") ? "image" : f.type?.startsWith("video/") ? "video" : null;
+    if (!kind) { sawOther = true; continue; }
+    if (f.size > MEDIA_LIMITS[kind]) {
+      return { items, error: kind === "image" ? "Image > 5MB" : "Video > 50MB" };
+    }
+    items.push({ kind, file: f });
+  }
+  if (!items.length && sawOther) return { items, error: "Only images and videos can be sent" };
+  return { items, error: null };
+}
+
+/* useFileDrop(onFiles): returns { dragging, dropProps }.
+   Spread dropProps on the container that accepts drops; `dragging` drives the
+   DropOverlay. A counter handles dragenter/leave noise on child elements, and
+   window-level handlers stop the browser from navigating on an outside drop. */
+export function useFileDrop(onFiles) {
+  const [dragging, setDragging] = useState(false);
+  const depth = useRef(0);
+  const cb = useRef(onFiles);
+  cb.current = onFiles;
+
+  useEffect(() => {
+    const stop = (e) => e.preventDefault();
+    window.addEventListener("dragover", stop);
+    window.addEventListener("drop", stop);
+    return () => {
+      window.removeEventListener("dragover", stop);
+      window.removeEventListener("drop", stop);
+    };
+  }, []);
+
+  const hasFiles = (e) => Array.from(e.dataTransfer?.types || []).includes("Files");
+  const dropProps = {
+    onDragEnter: (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth.current += 1;
+      setDragging(true);
+    },
+    onDragOver: (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    },
+    onDragLeave: (e) => {
+      if (!hasFiles(e)) return;
+      if (depth.current > 0) depth.current -= 1;
+      if (depth.current === 0) setDragging(false);
+    },
+    onDrop: (e) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      depth.current = 0;
+      setDragging(false);
+      cb.current?.(Array.from(e.dataTransfer?.files || []));
+    },
+  };
+  return { dragging, dropProps };
+}
+
+/* Full-screen "drop to send" veil — inline styles so it ports with no CSS changes. */
+export function DropOverlay({ label = "Drop images or videos to send", sub = "Preview opens before sending" }) {
+  return (
+    <div
+      style={{
+        position: "fixed", inset: 0, zIndex: 4000, pointerEvents: "none",
+        background: "rgba(17,27,33,.78)", display: "flex", alignItems: "center", justifyContent: "center",
+      }}
+    >
+      <div
+        style={{
+          border: "3px dashed rgba(255,255,255,.75)", borderRadius: 18,
+          padding: "42px 64px", color: "#fff", textAlign: "center",
+          display: "flex", flexDirection: "column", alignItems: "center", gap: 10,
+          background: "rgba(194,58,16,.35)",
+        }}
+      >
+        <i className="fas fa-images" style={{ fontSize: 48, opacity: 0.9 }} />
+        <div style={{ fontSize: 18, fontWeight: 600 }}>{label}</div>
+        <div style={{ fontSize: 13, opacity: 0.85 }}>{sub}</div>
+      </div>
+    </div>
+  );
+}
+
 /* ---------- bottom action sheet ---------- */
 export function Sheet({ items, onClose }) {
   return (

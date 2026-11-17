@@ -8,6 +8,7 @@ import { CALL_CSS, CallOverlay, useVoiceCall } from "@/components/CallUI";
 import {
   Tick, MsgText, StickerMsg, VoicePlayer, CallEventRow,
   EmojiGrid, StickerPicker, MediaComposer, Sheet, ImageViewer,
+  useFileDrop, DropOverlay, splitMedia,
 } from "@/components/ChatBits";
 import {
   api, fmtTime, fmtDay, fmtAgo, sfx, isSticker, callInfo, avatarFor,
@@ -186,6 +187,7 @@ export default function ChatPage() {
   const [menuFor, setMenuFor] = useState(null);
   const [toast, setToast] = useState(null);
   const [composer, setComposer] = useState(null); // {kind:'image'|'video', file}
+  const [mediaQueue, setMediaQueue] = useState([]); // extra dropped files waiting their turn
   const [rec, setRec] = useState(null); // {secs}
   const [upload, setUpload] = useState(null); // {label, pct}
   const [gone, setGone] = useState(false);
@@ -446,11 +448,52 @@ export default function ChatPage() {
     xhr.send(fd);
   };
 
+  /* dropped / pasted / picked files → open composer for the first valid one,
+     queue the rest so each can be previewed + captioned in turn; extra drops
+     while the composer is open append to the queue */
+  const composerBusy = useRef(false);
+  const openComposerFor = useCallback((files) => {
+    const { items, error } = splitMedia(files);
+    if (error) showToast(error, "error");
+    if (!items.length) return;
+    if (composerBusy.current) {
+      setMediaQueue((q) => [...q, ...items]);
+      return;
+    }
+    composerBusy.current = true;
+    setComposer(items[0]);
+    setMediaQueue(items.slice(1));
+  }, [showToast]);
+
   const pickFile = (kind, file) => {
     if (!file) return;
-    const limit = kind === "image" ? 5 * 1024 * 1024 : 50 * 1024 * 1024;
-    if (file.size > limit) return showToast(kind === "image" ? "Image > 5MB" : "Video > 50MB", "error");
-    setComposer({ kind, file });
+    openComposerFor([file]);
+  };
+
+  const { dragging, dropProps } = useFileDrop(openComposerFor);
+
+  const onPaste = (e) => {
+    const files = e.clipboardData?.files;
+    if (files?.length) {
+      e.preventDefault();
+      openComposerFor(Array.from(files));
+    }
+  };
+
+  /* composer send/cancel — send advances to the next queued file; cancel exits */
+  const composerDone = (sent, caption) => {
+    const c = composer;
+    if (sent) {
+      const [next, ...rest] = mediaQueue;
+      composerBusy.current = !!next;
+      setComposer(next || null);
+      setMediaQueue(rest);
+      if (c) uploadMedia(c.kind, c.file, caption);
+    } else {
+      composerBusy.current = false;
+      setComposer(null);
+      setMediaQueue([]);
+    }
   };
 
   /* ---------- voice recording ---------- */
@@ -638,7 +681,7 @@ export default function ChatPage() {
     <>
       <style>{CSS + CALL_CSS}</style>
       <VisitBeacon />
-      <div className="chat-root">
+      <div className="chat-root" {...dropProps}>
         <header className="wa-header">
           <a className="wa-back" href="/social">
             <i className="fas fa-arrow-left" />
@@ -749,6 +792,7 @@ export default function ChatPage() {
                 rows={1}
                 value={text}
                 onChange={(e) => onType(e.target.value)}
+                onPaste={onPaste}
                 placeholder={editing ? "Edit message..." : "Type a message..."}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey) {
@@ -780,14 +824,11 @@ export default function ChatPage() {
             kind={composer.kind}
             file={composer.file}
             sending={!!upload}
-            onCancel={() => setComposer(null)}
-            onSend={(caption) => {
-              const c = composer;
-              setComposer(null);
-              uploadMedia(c.kind, c.file, caption);
-            }}
+            onCancel={() => composerDone(false)}
+            onSend={(caption) => composerDone(true, caption)}
           />
         )}
+        {dragging && <DropOverlay />}
 
         {viewer && <ImageViewer src={viewer.src} caption={viewer.caption} onClose={() => setViewer(null)} />}
         {menuFor && <Sheet items={msgActions} onClose={() => setMenuFor(null)} />}
