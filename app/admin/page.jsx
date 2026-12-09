@@ -519,24 +519,49 @@ function Console() {
     if (el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 100) + "px"; }
   };
 
-  const uploadMedia = (kind, file, caption) => {
+  /* serverless hosts cap request bodies (~4.5MB) — presign and PUT straight
+     to storage when available; falls back to posting through the function */
+  const uploadMedia = async (kind, file, caption) => {
     if (!file || !sel) return;
     setUpload({ label: kind === "audio" ? "Sending voice…" : "Uploading…", pct: 0 });
-    const fd = new FormData();
-    fd.append("kind", kind);
-    fd.append("file", file);
-    fd.append("caption", caption || "");
-    fd.append("userId", String(sel));
-    if (replyTo) fd.append("reply_to", JSON.stringify(replyTo.id));
+    const userId = sel;
+    const replyId = replyTo?.id ?? null;
+    let pre = null;
+    try {
+      const r = await api("/api/admin/upload-url", {
+        method: "POST",
+        body: { userId, kind, name: file.name, type: file.type || "application/octet-stream", size: file.size },
+      });
+      if (r.data?.success) pre = r.data;
+    } catch {}
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/admin/send-media");
+    const fd = new FormData();
+    let done;
+    if (pre) {
+      fd.append("cacheControl", "3600");
+      fd.append("", file);
+      xhr.open("PUT", pre.url);
+      done = async () =>
+        (await api("/api/admin/send-media", {
+          method: "POST",
+          body: { userId, kind, url: pre.publicUrl, name: file.name, caption: caption || "", reply_to: replyId },
+        })).data;
+    } else {
+      fd.append("kind", kind);
+      fd.append("file", file);
+      fd.append("caption", caption || "");
+      fd.append("userId", String(userId));
+      if (replyId != null) fd.append("reply_to", JSON.stringify(replyId));
+      xhr.open("POST", "/api/admin/send-media");
+      done = () => JSON.parse(xhr.responseText);
+    }
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) setUpload((u) => u && { ...u, pct: Math.round((e.loaded / e.total) * 96) });
     };
-    xhr.onload = () => {
+    xhr.onload = async () => {
       setUpload((u) => u && { ...u, pct: 96 });
       try {
-        const d = JSON.parse(xhr.responseText);
+        const d = xhr.status >= 200 && xhr.status < 300 ? await done() : null;
         if (d?.success) {
           setReplyTo(null);
           sfx.msgOut();

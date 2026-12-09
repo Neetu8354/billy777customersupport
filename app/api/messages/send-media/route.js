@@ -1,7 +1,7 @@
 import path from "path";
 import crypto from "crypto";
 import { getUser, userIsBlocked, addMessage, emit, userCh, ADMIN_CH, userOnline, adminOnline, maybeAutoReply, emitToAdmins, schedule } from "@/lib/db";
-import { storeUpload } from "@/lib/media";
+import { storeUpload, isMediaUrl } from "@/lib/media";
 
 export const dynamic = "force-dynamic";
 
@@ -23,20 +23,35 @@ export async function POST(req) {
   const u = await getUser();
   if (!u) return Response.json({ success: false, error: "unauthorized" }, { status: 401 });
   if (await userIsBlocked(u)) return Response.json({ success: false, error: "You are blocked." }, { status: 403 });
-  const fd = await req.formData();
-  const file = fd.get("file");
-  const kind = String(fd.get("kind") || "image");
-  const caption = String(fd.get("caption") || "").trim();
-  if (!file || typeof file.arrayBuffer !== "function") {
-    return Response.json({ success: false, error: "No file" }, { status: 400 });
+  let kind = "image", caption = "", replyTo = null, url = null, fileName = "";
+  if (req.headers.get("content-type")?.includes("application/json")) {
+    /* direct-upload flow: the file already went browser→storage via upload-url;
+       this call only records the message */
+    const b = await req.json().catch(() => null);
+    kind = String(b?.kind || "image");
+    caption = String(b?.caption || "").trim();
+    url = String(b?.url || "");
+    fileName = String(b?.name || "document").slice(0, 120);
+    replyTo = b?.reply_to ?? null;
+    if (!isMediaUrl(url)) return Response.json({ success: false, error: "Bad url" }, { status: 400 });
+  } else {
+    const fd = await req.formData();
+    const file = fd.get("file");
+    kind = String(fd.get("kind") || "image");
+    caption = String(fd.get("caption") || "").trim();
+    if (!file || typeof file.arrayBuffer !== "function") {
+      return Response.json({ success: false, error: "No file" }, { status: 400 });
+    }
+    if (file.size > (LIMITS[kind] || LIMITS.image)) {
+      return Response.json({ success: false, error: "File too large" }, { status: 400 });
+    }
+    const ext = EXT[file.type] || path.extname(file.name || "").toLowerCase() || ".bin";
+    const name = crypto.randomBytes(12).toString("hex") + ext;
+    url = await storeUpload(name, Buffer.from(await file.arrayBuffer()), file.type || "application/octet-stream");
+    if (!url) return Response.json({ success: false, error: "Upload failed" }, { status: 500 });
+    fileName = String(file.name || "document").slice(0, 120);
+    replyTo = fd.get("reply_to") ? JSON.parse(fd.get("reply_to")) : null;
   }
-  if (file.size > (LIMITS[kind] || LIMITS.image)) {
-    return Response.json({ success: false, error: "File too large" }, { status: 400 });
-  }
-  const ext = EXT[file.type] || path.extname(file.name || "").toLowerCase() || ".bin";
-  const name = crypto.randomBytes(12).toString("hex") + ext;
-  const url = await storeUpload(name, Buffer.from(await file.arrayBuffer()), file.type || "application/octet-stream");
-  if (!url) return Response.json({ success: false, error: "Upload failed" }, { status: 500 });
 
   const [adm, online] = await Promise.all([adminOnline(), userOnline(u.id)]);
   const m = await addMessage(u.id, {
@@ -47,8 +62,8 @@ export async function POST(req) {
     video_file: kind === "video" ? url : null,
     audio_file: kind === "audio" ? url : null,
     doc_file: kind === "doc" ? url : null,
-    doc_name: kind === "doc" ? String(file.name || "document").slice(0, 120) : null,
-    reply_to: fd.get("reply_to") ? JSON.parse(fd.get("reply_to")) : null,
+    doc_name: kind === "doc" ? fileName : null,
+    reply_to: replyTo,
     is_delivered: adm ? 1 : 0,
   });
   m.is_delivered = adm ? 1 : 0;
