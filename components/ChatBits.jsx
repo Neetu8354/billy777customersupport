@@ -206,6 +206,8 @@ export function StickerPicker({ onPick }) {
 }
 
 /* ---------- media composer (preview + caption) ---------- */
+const fmtSize = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+
 export function MediaComposer({ kind, file, onSend, onCancel, sending }) {
   const [caption, setCaption] = useState("");
   const url = useMemo(() => URL.createObjectURL(file), [file]);
@@ -224,7 +226,25 @@ export function MediaComposer({ kind, file, onSend, onCancel, sending }) {
         </button>
       </div>
       <div onClick={(e) => e.stopPropagation()} style={{ maxWidth: "90vw", maxHeight: "60vh" }}>
-        {kind === "video" ? (
+        {kind === "doc" ? (
+          <div
+            style={{
+              background: "#233138", borderRadius: 12, padding: "16px 18px",
+              display: "flex", alignItems: "center", gap: 12, maxWidth: "90vw",
+            }}
+          >
+            <i
+              className={`fas ${file.name?.toLowerCase().endsWith(".pdf") ? "fa-file-pdf" : "fa-file"}`}
+              style={{ fontSize: 34, color: "#e9edef" }}
+            />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ color: "#e9edef", fontSize: 14, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: "60vw" }}>
+                {file.name}
+              </div>
+              <div style={{ color: "#8696a0", fontSize: 12, marginTop: 2 }}>{fmtSize(file.size)}</div>
+            </div>
+          </div>
+        ) : kind === "video" ? (
           <video src={url} controls playsInline style={{ maxWidth: "100%", maxHeight: "55vh", borderRadius: 8 }} />
         ) : (
           <img src={url} alt="" style={{ maxWidth: "100%", maxHeight: "55vh", borderRadius: 8 }} />
@@ -267,22 +287,21 @@ export function MediaComposer({ kind, file, onSend, onCancel, sending }) {
 }
 
 /* ---------- drag & drop (WhatsApp-style) ---------- */
-export const MEDIA_LIMITS = { image: 5 * 1024 * 1024, video: 50 * 1024 * 1024 };
+export const MEDIA_LIMITS = { image: 5 * 1024 * 1024, video: 50 * 1024 * 1024, doc: 20 * 1024 * 1024 };
 
-/* Classify dropped/pasted files into [{kind:'image'|'video', file}].
-   Returns { items, error } — error is a ready-to-show message or null. */
+/* Classify dropped/pasted files into [{kind:'image'|'video'|'doc', file}].
+   WhatsApp-style: image/* → image, video/* → video, everything else → doc
+   (no allowlist — browsers report MIMEs inconsistently, and pdf/csv/zip/apk
+   must all work). Returns { items, error } — error is ready-to-show or null. */
 export function splitMedia(files) {
   const items = [];
-  let sawOther = false;
   for (const f of files || []) {
-    const kind = f.type?.startsWith("image/") ? "image" : f.type?.startsWith("video/") ? "video" : null;
-    if (!kind) { sawOther = true; continue; }
+    const kind = f.type?.startsWith("image/") ? "image" : f.type?.startsWith("video/") ? "video" : "doc";
     if (f.size > MEDIA_LIMITS[kind]) {
-      return { items, error: kind === "image" ? "Image > 5MB" : "Video > 50MB" };
+      return { items, error: kind === "image" ? "Image > 5MB" : kind === "video" ? "Video > 50MB" : "Document > 20MB" };
     }
     items.push({ kind, file: f });
   }
-  if (!items.length && sawOther) return { items, error: "Only images and videos can be sent" };
   return { items, error: null };
 }
 
@@ -336,7 +355,7 @@ export function useFileDrop(onFiles) {
 }
 
 /* Full-screen "drop to send" veil — inline styles so it ports with no CSS changes. */
-export function DropOverlay({ label = "Drop images or videos to send", sub = "Preview opens before sending" }) {
+export function DropOverlay({ label = "Drop images, videos or files to send", sub = "Preview opens before sending" }) {
   return (
     <div
       style={{
@@ -357,6 +376,43 @@ export function DropOverlay({ label = "Drop images or videos to send", sub = "Pr
         <div style={{ fontSize: 13, opacity: 0.85 }}>{sub}</div>
       </div>
     </div>
+  );
+}
+
+/* ---------- document bubble ----------
+   Inline styles only so it works on light and dark bubbles. */
+export function DocMsg({ src, name }) {
+  const fname = name || src.split("/").pop() || "document";
+  const ext = (fname.includes(".") ? fname.split(".").pop() : "file").toUpperCase();
+  return (
+    <a
+      href={src}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      style={{
+        display: "flex", alignItems: "center", gap: 10, marginTop: 4,
+        background: "rgba(127,127,127,.14)", color: "inherit", borderRadius: 10,
+        padding: "8px 10px", minWidth: 200, maxWidth: 280, textDecoration: "none",
+      }}
+    >
+      <span
+        style={{
+          width: 38, height: 38, borderRadius: 8, flexShrink: 0,
+          background: "#c23a10", color: "#fff", fontSize: 17,
+          display: "flex", alignItems: "center", justifyContent: "center",
+        }}
+      >
+        <i className={`fas ${ext === "PDF" ? "fa-file-pdf" : "fa-file"}`} />
+      </span>
+      <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+        <span style={{ fontSize: 13.5, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+          {fname}
+        </span>
+        <span style={{ fontSize: 11, opacity: 0.75, marginTop: 1 }}>{ext} · Tap to open</span>
+      </span>
+      <i className="fas fa-arrow-up-right-from-square" style={{ fontSize: 12, opacity: 0.6, flexShrink: 0 }} />
+    </a>
   );
 }
 
