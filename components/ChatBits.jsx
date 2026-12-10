@@ -287,7 +287,7 @@ export function MediaComposer({ kind, file, onSend, onCancel, sending }) {
 }
 
 /* ---------- drag & drop (WhatsApp-style) ---------- */
-export const MEDIA_LIMITS = { image: 5 * 1024 * 1024, video: 50 * 1024 * 1024, doc: 20 * 1024 * 1024 };
+export const MEDIA_LIMITS = { image: 5 * 1024 * 1024, video: 200 * 1024 * 1024, doc: 20 * 1024 * 1024 };
 
 /* Classify dropped/pasted files into [{kind:'image'|'video'|'doc', file}].
    WhatsApp-style: image/* → image, video/* → video, everything else → doc
@@ -298,7 +298,7 @@ export function splitMedia(files) {
   for (const f of files || []) {
     const kind = f.type?.startsWith("image/") ? "image" : f.type?.startsWith("video/") ? "video" : "doc";
     if (f.size > MEDIA_LIMITS[kind]) {
-      return { items, error: kind === "image" ? "Image > 5MB" : kind === "video" ? "Video > 50MB" : "Document > 20MB" };
+      return { items, error: kind === "image" ? "Image > 5MB" : kind === "video" ? "Video > 200MB" : "Document > 20MB" };
     }
     items.push({ kind, file: f });
   }

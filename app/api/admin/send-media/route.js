@@ -1,7 +1,9 @@
 import path from "path";
 import crypto from "crypto";
 import { isAdmin, getAdmin, adminCanAccess, getUserById, addMessage, emit, userCh, ADMIN_CH, userOnline, emitToAdmins } from "@/lib/db";
-import { storeUpload, isMediaUrl } from "@/lib/media";
+import { storeUpload } from "@/lib/media";
+import { remote, remoteOn } from "@/lib/remote";
+import { b2On, b2PublicUrl } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
@@ -22,34 +24,36 @@ const EXT = {
 export async function POST(req) {
   if (!(await isAdmin())) return Response.json({ success: false }, { status: 401 });
 
-  let kind = "image", caption = "", replyTo = null, url = null, fileName = "", userId = 0, file = null;
-  if (req.headers.get("content-type")?.includes("application/json")) {
-    /* direct-upload flow: the file already went browser→storage via upload-url;
-       this call only records the message */
-    const b = await req.json().catch(() => null);
-    kind = String(b?.kind || "image");
-    caption = String(b?.caption || "").trim();
-    url = String(b?.url || "");
-    fileName = String(b?.name || "document").slice(0, 120);
-    replyTo = b?.reply_to ?? null;
-    userId = Number(b?.userId);
-    if (!isMediaUrl(url)) return Response.json({ success: false, error: "Bad url" }, { status: 400 });
-  } else {
-    const fd = await req.formData();
-    file = fd.get("file");
-    kind = String(fd.get("kind") || "image");
-    userId = Number(fd.get("userId"));
-    caption = String(fd.get("caption") || "").trim();
-    replyTo = fd.get("reply_to") ? JSON.parse(fd.get("reply_to")) : null;
-    fileName = String(file?.name || "document").slice(0, 120);
-  }
-
+  const fd = await req.formData();
+  const file = fd.get("file");
+  const kind = String(fd.get("kind") || "image");
+  const userId = Number(fd.get("userId"));
+  const caption = String(fd.get("caption") || "").trim();
+  const storedName = String(fd.get("stored_name") || "");
+  const provider = String(fd.get("provider") || "");
+  const replyTo = fd.get("reply_to") ? JSON.parse(fd.get("reply_to")) : null;
+  const fileName = String(fd.get("doc_name") || file?.name || "document").slice(0, 120);
   const admin = await getAdmin();
   const target = await getUserById(userId);
   if (!admin || !adminCanAccess(admin, target)) return Response.json({ success: false, error: "Not your user" }, { status: 403 });
 
-  if (file) {
-    if (typeof file.arrayBuffer !== "function") {
+  let url = null;
+  if (storedName) {
+    /* signed-upload flow: the file already went browser→storage via
+       /api/storage/sign — the server derives the URL, never the client */
+    if (provider === "b2") {
+      if (!b2On || !/^[\w-]+\/[\da-f]{24}\.[a-z0-9]{1,10}$/i.test(storedName)) {
+        return Response.json({ success: false, error: "Bad name" }, { status: 400 });
+      }
+      url = b2PublicUrl(storedName);
+    } else {
+      if (!remoteOn || !/^[\da-f]{24}\.[a-z0-9]{1,10}$/i.test(storedName)) {
+        return Response.json({ success: false, error: "Bad name" }, { status: 400 });
+      }
+      url = await remote.publicUrl(storedName);
+    }
+  } else {
+    if (!file || typeof file.arrayBuffer !== "function") {
       return Response.json({ success: false, error: "Bad request" }, { status: 400 });
     }
     if (file.size > (LIMITS[kind] || LIMITS.image)) {
@@ -58,9 +62,8 @@ export async function POST(req) {
     const ext = EXT[file.type] || path.extname(file.name || "").toLowerCase() || ".bin";
     const name = crypto.randomBytes(12).toString("hex") + ext;
     url = await storeUpload(name, Buffer.from(await file.arrayBuffer()), file.type || "application/octet-stream");
-    if (!url) return Response.json({ success: false, error: "Upload failed" }, { status: 500 });
   }
-  if (!url) return Response.json({ success: false, error: "Bad request" }, { status: 400 });
+  if (!url) return Response.json({ success: false, error: "Upload failed" }, { status: 500 });
 
   const online = await userOnline(userId);
   const m = await addMessage(userId, {

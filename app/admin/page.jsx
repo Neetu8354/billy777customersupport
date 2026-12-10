@@ -519,60 +519,76 @@ function Console() {
     if (el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 100) + "px"; }
   };
 
-  /* serverless hosts cap request bodies (~4.5MB) — presign and PUT straight
+  /* serverless hosts cap request bodies (~4.5MB) — sign first and PUT straight
      to storage when available; falls back to posting through the function */
   const uploadMedia = async (kind, file, caption) => {
-    if (!file || !sel) return;
+    if (!file || !selRef.current) return;
     setUpload({ label: kind === "audio" ? "Sending voice…" : "Uploading…", pct: 0 });
-    const userId = sel;
+    const userId = selRef.current;
     const replyId = replyTo?.id ?? null;
-    let pre = null;
-    try {
-      const r = await api("/api/admin/upload-url", {
-        method: "POST",
-        body: { userId, kind, name: file.name, type: file.type || "application/octet-stream", size: file.size },
-      });
-      if (r.data?.success) pre = r.data;
-    } catch {}
-    const xhr = new XMLHttpRequest();
-    const fd = new FormData();
-    let done;
-    if (pre) {
-      fd.append("cacheControl", "3600");
-      fd.append("", file);
-      xhr.open("PUT", pre.url);
-      done = async () =>
-        (await api("/api/admin/send-media", {
-          method: "POST",
-          body: { userId, kind, url: pre.publicUrl, name: file.name, caption: caption || "", reply_to: replyId },
-        })).data;
-    } else {
-      fd.append("kind", kind);
-      fd.append("file", file);
-      fd.append("caption", caption || "");
-      fd.append("userId", String(userId));
-      if (replyId != null) fd.append("reply_to", JSON.stringify(replyId));
-      xhr.open("POST", "/api/admin/send-media");
-      done = () => JSON.parse(xhr.responseText);
-    }
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable) setUpload((u) => u && { ...u, pct: Math.round((e.loaded / e.total) * 96) });
-    };
-    xhr.onload = async () => {
-      setUpload((u) => u && { ...u, pct: 96 });
-      try {
-        const d = xhr.status >= 200 && xhr.status < 300 ? await done() : null;
-        if (d?.success) {
-          setReplyTo(null);
-          sfx.msgOut();
-          setTimeout(() => { const el = mainRef.current; if (el) el.scrollTop = el.scrollHeight; }, 30);
-        } else showToast(d?.error || "Upload failed", "error");
-      } catch {
-        showToast("Upload failed", "error");
-      }
+    const finish = (d) => {
+      if (d?.success) {
+        setReplyTo(null);
+        sfx.msgOut();
+        setTimeout(() => { const el = mainRef.current; if (el) el.scrollTop = el.scrollHeight; }, 30);
+      } else showToast(d?.error || "Upload failed", "error");
       setTimeout(() => setUpload(null), 300);
     };
-    xhr.onerror = () => { setUpload(null); showToast("Upload failed", "error"); };
+    const sign = await fetch("/api/storage/sign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind, mime: file.type, name: file.name, size: file.size }),
+    }).then((r) => r.json()).catch(() => null);
+    if (sign?.success && sign.signedUrl) sendMediaSigned(sign, kind, file, caption, userId, replyId, finish);
+    else sendMediaMultipart(kind, file, caption, userId, replyId, finish);
+  };
+
+  const onUpProgress = (e) => {
+    if (e.lengthComputable) setUpload((u) => u && { ...u, pct: Math.round((e.loaded / e.total) * 96) });
+  };
+  const onUpError = () => { setUpload(null); showToast("Upload failed", "error"); };
+
+  /* file went browser→storage already; tell send-media which object to record */
+  const sendMediaSigned = (sign, kind, file, caption, userId, replyId, finish) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", sign.signedUrl);
+    xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    if (sign.provider !== "b2") xhr.setRequestHeader("x-upsert", "true");
+    xhr.upload.onprogress = onUpProgress;
+    xhr.onload = () => {
+      setUpload((u) => u && { ...u, pct: 96 });
+      if (!(xhr.status >= 200 && xhr.status < 300)) return finish(null);
+      const fd = new FormData();
+      fd.append("kind", kind);
+      fd.append("stored_name", sign.name);
+      if (sign.provider) fd.append("provider", sign.provider);
+      fd.append("caption", caption || "");
+      fd.append("userId", String(userId));
+      if (kind === "doc") fd.append("doc_name", file.name || "document");
+      if (replyId != null) fd.append("reply_to", JSON.stringify(replyId));
+      fetch("/api/admin/send-media", { method: "POST", body: fd })
+        .then((r) => r.json()).then(finish)
+        .catch(() => finish(null));
+    };
+    xhr.onerror = onUpError;
+    xhr.send(file);
+  };
+
+  const sendMediaMultipart = (kind, file, caption, userId, replyId, finish) => {
+    const fd = new FormData();
+    fd.append("kind", kind);
+    fd.append("file", file);
+    fd.append("caption", caption || "");
+    fd.append("userId", String(userId));
+    if (replyId != null) fd.append("reply_to", JSON.stringify(replyId));
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/admin/send-media");
+    xhr.upload.onprogress = onUpProgress;
+    xhr.onload = () => {
+      setUpload((u) => u && { ...u, pct: 96 });
+      try { finish(JSON.parse(xhr.responseText)); } catch { finish(null); }
+    };
+    xhr.onerror = onUpError;
     xhr.send(fd);
   };
 
